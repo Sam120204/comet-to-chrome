@@ -11,6 +11,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 CHROMIUM_EPOCH_OFFSET = 11644473600  # seconds between 1601-01-01 and 1970-01-01
 
@@ -76,6 +77,34 @@ def collect_urls(data: dict, root_key: str) -> set[str]:
     return {node.get("url", "") for _, node in iter_urls(root) if node.get("url")}
 
 
+def normalize_url(url: str) -> str:
+    """Canonical form used only for duplicate comparison.
+
+    Lowercases scheme and host, drops default ports, and treats a bare
+    root path with/without trailing slash as equal. The original URL is
+    always kept in the output; this is never written anywhere.
+    """
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower()
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        netloc = host
+        if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            netloc = f"{host}:{port}"
+        path = parts.path
+        if path == "/":
+            path = ""
+        return urlunsplit((scheme, netloc, path, parts.query, parts.fragment))
+    except ValueError:
+        return url.strip()
+
+
 def count_bookmarks(data: dict) -> int:
     total = 0
     for key in ROOT_ORDER:
@@ -137,30 +166,39 @@ def _clone_node(node: dict, alloc: _IdAllocator) -> dict:
 
 def _merge_children(src_children: list[dict], dst_folder: dict, existing_urls: set[str],
                     alloc: _IdAllocator, dedupe: bool, stats: dict) -> None:
-    dst_by_name = {c.get("name"): c for c in dst_folder.get("children", []) if c.get("type") == "folder"}
+    # Folder names match case-insensitively so "Dev" and "dev" merge into one folder.
+    dst_by_name = {c.get("name", "").lower(): c for c in dst_folder.get("children", [])
+                   if c.get("type") == "folder"}
     for src in src_children:
         if src.get("type") == "url":
             url = src.get("url", "")
-            if dedupe and url in existing_urls:
+            key = normalize_url(url)
+            if dedupe and key in existing_urls:
                 stats["skipped"] += 1
                 continue
             dst_folder.setdefault("children", []).append(_clone_node(src, alloc))
-            if url:
-                existing_urls.add(url)
+            if key:
+                existing_urls.add(key)
             stats["added"] += 1
         elif src.get("type") == "folder":
             name = src.get("name", "")
-            dst = dst_by_name.get(name)
+            dst = dst_by_name.get(name.lower())
             if dst is None:
-                dst = _clone_node(src, alloc)
+                # Create the folder empty, then merge into it recursively so
+                # duplicate URLs inside a brand-new folder are skipped too.
+                dst = {
+                    "children": [],
+                    "date_added": src.get("date_added") or now_chromium_time(),
+                    "date_modified": src.get("date_modified") or now_chromium_time(),
+                    "guid": new_guid(),
+                    "id": alloc.take(),
+                    "name": name,
+                    "type": "folder",
+                }
                 dst_folder.setdefault("children", []).append(dst)
-                stats["added"] += sum(1 for _ in iter_urls(src))
+                dst_by_name[name.lower()] = dst
                 stats["folders"] += 1
-                for _, n in iter_urls(src):
-                    if n.get("url"):
-                        existing_urls.add(n["url"])
-            else:
-                _merge_children(src.get("children", []), dst, existing_urls, alloc, dedupe, stats)
+            _merge_children(src.get("children", []), dst, existing_urls, alloc, dedupe, stats)
 
 
 def merge_comet_into_chrome(chrome_data: dict, comet_data: dict,
@@ -169,9 +207,12 @@ def merge_comet_into_chrome(chrome_data: dict, comet_data: dict,
     """Return a new Chrome bookmarks dict with Comet's bookmarks merged in.
 
     Comet's bookmark_bar, other, and synced roots are imported (in that
-    order) into the chosen Chrome root. Folders with matching names are
-    merged recursively; URLs already present in the target root are
-    skipped when dedupe is enabled.
+    order) into the chosen Chrome root. Folders with matching names
+    (case-insensitive) are merged into a single folder, recursively.
+    URLs already present in the target root are skipped when dedupe is
+    enabled; comparison uses normalize_url, so e.g. "https://Example.com/"
+    and "https://example.com" count as the same bookmark. Re-running the
+    migration is therefore idempotent.
     """
     if target_root not in ROOT_ORDER:
         raise ValueError(f"target_root must be one of {ROOT_ORDER}")
@@ -180,7 +221,8 @@ def merge_comet_into_chrome(chrome_data: dict, comet_data: dict,
     roots = merged.setdefault("roots", {})
     dst_root = roots.setdefault(target_root, new_chrome_bookmarks()["roots"][target_root])
 
-    existing_urls = collect_urls(merged, target_root)
+    existing_urls = {normalize_url(u) for u in collect_urls(merged, target_root)}
+    existing_urls.discard("")
     alloc = _IdAllocator(_max_id(merged))
     stats = {"added": 0, "skipped": 0, "folders": 0}
 
