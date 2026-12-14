@@ -7,6 +7,24 @@ reads Comet's `Bookmarks` file and merges every bookmark — preserving your fol
 into the `Bookmarks` file of any Chrome profile (e.g. the `Profile 1` directory of your new
 Chrome account). Pure Python 3.8+, standard library only, no dependencies.
 
+## Migrating from multiple devices / Comet accounts
+
+You can run this **repeatedly and safely**: every run merges the current device's Comet
+account(s) into the same Chrome account. The migration is **idempotent**:
+
+- **Duplicate bookmarks collapse to one.** A URL already in the Chrome target is skipped.
+  Comparison is normalized, so `https://Example.com/`, `https://example.com` and
+  `http://example.com:80` all count as the same site (the original URL text is kept).
+- **Duplicate folders merge into one.** Folder names match case-insensitively at every
+  level, so `Dev` on your laptop and `dev` on your desktop become a single folder —
+  never two copies.
+
+```bash
+# On each device, with Chrome closed or --close-all:
+python3 migrate.py --comet-profile Default --chrome-profile "Profile 1" --close-all
+# Run again after browsing more in Comet — only new bookmarks are added.
+```
+
 ## Quick start
 
 ```bash
@@ -61,7 +79,10 @@ python3 migrate.py --help
 ## How it works / safety
 
 - Comet's bookmark bar, other bookmarks, and mobile bookmarks are merged into the chosen
-  Chrome root. Folders with matching names are merged recursively; new folders are copied whole.
+  Chrome root. Folders with matching names (case-insensitive) are merged recursively into a
+  single folder; duplicate URLs are skipped everywhere, including inside new folders.
+- URL duplicate detection normalizes scheme/host case, default ports, and a trailing slash
+  on the root path — so re-running on another device never creates copies.
 - URLs already present in the target root are skipped (disable with `--no-dedupe`).
 - Fresh ids/GUIDs are assigned so the file stays valid; the stale `checksum` field is dropped
   (Chrome recomputes it on load).

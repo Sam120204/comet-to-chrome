@@ -18,6 +18,7 @@ from comet_to_chrome.bookmarks import (
 )
 from comet_to_chrome.cli import main
 from comet_to_chrome.html_export import to_netscape_html, urls_in_html
+from comet_to_chrome.bookmarks import normalize_url
 from comet_to_chrome.paths import list_profiles, resolve_named_profile
 from comet_to_chrome.processes import close_browser_apps
 
@@ -176,6 +177,78 @@ class CliTests(unittest.TestCase):
             self.assertEqual(count_bookmarks(merged), 4)
             self.assertTrue(html_out.is_file())
             self.assertIn("https://stackoverflow.com", html_out.read_text(encoding="utf-8"))
+
+
+class IdempotentMergeTests(unittest.TestCase):
+    def test_repeated_migration_adds_nothing(self):
+        chrome = chrome_fixture()
+        merged1, stats1 = merge_comet_into_chrome(chrome, comet_fixture())
+        self.assertEqual(stats1["added"], 3)
+        merged2, stats2 = merge_comet_into_chrome(merged1, comet_fixture())
+        self.assertEqual(stats2["added"], 0)
+        self.assertEqual(stats2["skipped"], 4)
+        self.assertEqual(stats2["folders"], 0)
+        self.assertEqual(count_bookmarks(merged2), count_bookmarks(merged1))
+
+    def test_url_normalization_dedupes(self):
+        self.assertEqual(normalize_url("https://Example.COM/"), normalize_url("https://example.com"))
+        self.assertEqual(normalize_url("http://example.com:80/a"), normalize_url("http://example.com/a"))
+        self.assertNotEqual(normalize_url("https://example.com/a"), normalize_url("https://example.com/b"))
+        chrome = new_chrome_bookmarks()
+        chrome["roots"]["bookmark_bar"]["children"].append({
+            "type": "url", "name": "News", "url": "https://NEWS.example.com/",
+            "id": "5", "guid": "C1", "date_added": "1"})
+        _, stats = merge_comet_into_chrome(chrome, comet_fixture())
+        # Comet's "https://news.example.com" dedupes against Chrome's "https://NEWS.example.com/".
+        self.assertEqual(stats["skipped"], 1)
+        self.assertEqual(stats["added"], 3)
+
+    def test_case_insensitive_folder_merge(self):
+        chrome = new_chrome_bookmarks()
+        chrome["roots"]["bookmark_bar"]["children"].append({
+            "type": "folder", "name": "dev", "id": "9", "guid": "C9", "date_added": "1", "children": [
+                {"type": "url", "name": "GitHub", "url": "https://github.com", "id": "8", "guid": "C8", "date_added": "1"}]})
+        merged, stats = merge_comet_into_chrome(chrome, comet_fixture())
+        folders = [c for c in merged["roots"]["bookmark_bar"]["children"] if c["type"] == "folder"]
+        self.assertEqual(len(folders), 1)  # "dev" and "Dev" merged into one
+        self.assertEqual(folders[0]["name"], "dev")
+        self.assertEqual(len(folders[0]["children"]), 3)  # github + docs + stackoverflow
+        self.assertEqual(stats["added"], 4)  # news + docs + stackoverflow + pocket
+
+    def test_duplicates_inside_new_folder_are_skipped(self):
+        chrome = new_chrome_bookmarks()
+        chrome["roots"]["bookmark_bar"]["children"].append({
+            "type": "url", "name": "Docs", "url": "https://docs.example.com",
+            "id": "5", "guid": "C1", "date_added": "1"})
+        merged, stats = merge_comet_into_chrome(chrome, comet_fixture())
+        self.assertEqual(stats["added"], 3)  # news + stackoverflow + pocket; docs skipped
+        self.assertEqual(stats["skipped"], 1)
+
+    def test_two_comet_accounts_merge_into_one_chrome(self):
+        # Simulate a second device's Comet profile with overlapping content.
+        other_device = comet_fixture()
+        other_device["roots"]["bookmark_bar"]["children"].append({
+            "type": "url", "name": "Blog", "url": "https://blog.example.com",
+            "id": "30", "guid": "G30", "date_added": "1"})
+        chrome = new_chrome_bookmarks()
+        merged1, _ = merge_comet_into_chrome(chrome, comet_fixture())
+        merged2, stats2 = merge_comet_into_chrome(merged1, other_device)
+        self.assertEqual(stats2["added"], 1)  # only the new blog bookmark
+        self.assertEqual(stats2["skipped"], 4)
+        self.assertEqual(count_bookmarks(merged2), 5)
+
+
+def merged_result(chrome, comet):
+    merged, _ = merge_comet_into_chrome(chrome, comet)
+    return merged
+
+
+def iter_urls_from(data):
+    from comet_to_chrome.bookmarks import iter_urls
+    for key in ("bookmark_bar", "other", "synced"):
+        root = data.get("roots", {}).get(key)
+        if root:
+            yield from iter_urls(root)
 
 
 class ProfileSelectionTests(unittest.TestCase):
