@@ -20,8 +20,11 @@ from .paths import (
     find_chrome_user_data,
     find_comet_user_data,
     list_chrome_profiles,
+    list_profiles,
+    resolve_named_profile,
     resolve_profile_dir,
 )
+from .processes import close_browser_apps
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,8 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     src = p.add_argument_group("source (Comet)")
     src.add_argument("--comet-bookmarks", type=Path, default=None,
                      help="Path to Comet's Bookmarks file directly.")
-    src.add_argument("--comet-profile", type=Path, default=None,
-                     help="Comet profile dir or User Data dir (auto-detected if omitted).")
+    src.add_argument("--comet-profile", default=None,
+                     help="Comet profile to migrate from: a profile name ('Default', 'Profile 1', ...) "
+                          "under the auto-detected Comet User Data, or a path to a profile/User Data dir.")
 
     dst = p.add_argument_group("destination (Chrome)")
     dst.add_argument("--chrome-bookmarks", type=Path, default=None,
@@ -54,8 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Show what would be migrated without writing anything.")
     out.add_argument("--no-dedupe", action="store_true",
                      help="Import duplicates instead of skipping URLs already in the target root.")
+    out.add_argument("--close-all", action="store_true",
+                     help="Quit Comet and Chrome before writing so they cannot overwrite the Bookmarks file.")
     out.add_argument("--list-profiles", action="store_true",
-                     help="List detected Chrome profiles and exit.")
+                     help="List detected Comet and Chrome profiles and exit.")
     return p
 
 
@@ -63,12 +69,29 @@ def _resolve_comet_bookmarks(args) -> Path:
     if args.comet_bookmarks:
         path = args.comet_bookmarks
     else:
-        base = args.comet_profile or find_comet_user_data()
-        if base is None:
-            raise SystemExit(
-                "Could not find a Comet profile. Pass --comet-profile or --comet-bookmarks."
-            )
-        path = resolve_profile_dir(Path(base)) / "Bookmarks"
+        user_data = find_comet_user_data()
+        if args.comet_profile:
+            candidate = Path(args.comet_profile)
+            if candidate.exists():
+                # Explicit path to a profile dir or User Data dir.
+                path = resolve_profile_dir(candidate) / "Bookmarks"
+            else:
+                # Profile name ('Default', 'Profile 1', ...) inside the detected User Data.
+                if user_data is None:
+                    raise SystemExit(
+                        "Could not auto-detect Comet's User Data directory. "
+                        "Pass --comet-profile as a full path instead."
+                    )
+                try:
+                    path = resolve_named_profile(user_data, args.comet_profile) / "Bookmarks"
+                except FileNotFoundError as e:
+                    raise SystemExit(str(e))
+        else:
+            if user_data is None:
+                raise SystemExit(
+                    "Could not find a Comet profile. Pass --comet-profile or --comet-bookmarks."
+                )
+            path = resolve_profile_dir(user_data) / "Bookmarks"
     if not path.is_file():
         raise SystemExit(f"Comet bookmarks file not found: {path}")
     return path
@@ -89,6 +112,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.list_profiles:
+        comet_ud = find_comet_user_data()
+        if comet_ud is not None:
+            print(f"Comet User Data: {comet_ud}")
+            for prof in list_profiles(comet_ud):
+                mark = "bookmarks present" if prof["has_bookmarks"] else "no Bookmarks file yet"
+                print(f"  {prof['dir']:<12} {prof['name']} ({mark})")
+        else:
+            print("Comet User Data directory not found.")
         user_data = args.chrome_user_data or find_chrome_user_data()
         if user_data is None:
             print("Chrome User Data directory not found.", file=sys.stderr)
@@ -130,9 +161,15 @@ def main(argv: list[str] | None = None) -> int:
         print("Dry run: nothing written.")
         return 0
 
+    if args.close_all:
+        status = close_browser_apps()
+        for app, result in status.items():
+            print(f"{app}: {result}")
+    else:
+        print("IMPORTANT: close Chrome before writing so it does not overwrite the file on exit (or pass --close-all).")
+
     if not chrome_path.is_file():
         print("Note: target profile has no Bookmarks file yet; a new one will be created.")
-    print("IMPORTANT: close Chrome before writing so it does not overwrite the file on exit.")
     backup = write_bookmarks(chrome_path, merged)
     if backup:
         print(f"Backed up existing file to: {backup}")

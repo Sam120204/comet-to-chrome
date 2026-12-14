@@ -81,29 +81,46 @@ def resolve_profile_dir(path: Path) -> Path:
     return path / "Default"
 
 
-def list_chrome_profiles(user_data: Path) -> list[dict]:
-    """List Chrome profiles using Local State, falling back to directory scan."""
+def list_profiles(user_data: Path, local_state_names: bool = False) -> list[dict]:
+    """List profile directories (Default, Profile N, ...) under a User Data dir.
+
+    With local_state_names=True, display names are read from Local State (Chrome).
+    """
     user_data = Path(user_data)
+    names: dict[str, str] = {}
+    if local_state_names:
+        local_state = user_data / "Local State"
+        if local_state.is_file():
+            try:
+                with open(local_state, encoding="utf-8") as f:
+                    data = json.load(f)
+                names = {
+                    k: v.get("name", k)
+                    for k, v in data.get("profile", {}).get("info_cache", {}).items()
+                }
+            except (json.JSONDecodeError, OSError):
+                pass
     profiles: list[dict] = []
-    local_state = user_data / "Local State"
-    if local_state.is_file():
-        try:
-            with open(local_state, encoding="utf-8") as f:
-                data = json.load(f)
-            for dir_name, info in data.get("profile", {}).get("info_cache", {}).items():
-                profiles.append({
-                    "dir": dir_name,
-                    "name": info.get("name", dir_name),
-                    "has_bookmarks": bookmarks_path(user_data, dir_name).is_file(),
-                })
-        except (json.JSONDecodeError, OSError):
-            pass
-    if not profiles and user_data.is_dir():
+    if user_data.is_dir():
         for child in sorted(user_data.iterdir()):
             if child.is_dir() and (child.name == "Default" or child.name.startswith("Profile ")):
                 profiles.append({
                     "dir": child.name,
-                    "name": child.name,
+                    "name": names.get(child.name, child.name),
                     "has_bookmarks": (child / "Bookmarks").is_file(),
                 })
     return profiles
+
+
+def list_chrome_profiles(user_data: Path) -> list[dict]:
+    """List Chrome profiles, using Local State display names when available."""
+    return list_profiles(user_data, local_state_names=True)
+
+
+def resolve_named_profile(user_data: Path, name: str) -> Path:
+    """Resolve a profile by dir name ('Default', 'Profile 1') under a User Data dir."""
+    user_data = Path(user_data)
+    candidate = user_data / name
+    if candidate.is_dir():
+        return candidate
+    raise FileNotFoundError(f"Profile '{name}' not found under {user_data}")
