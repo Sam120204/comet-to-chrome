@@ -18,6 +18,8 @@ from comet_to_chrome.bookmarks import (
 )
 from comet_to_chrome.cli import main
 from comet_to_chrome.html_export import to_netscape_html, urls_in_html
+from comet_to_chrome.paths import list_profiles, resolve_named_profile
+from comet_to_chrome.processes import close_browser_apps
 
 
 def comet_fixture() -> dict:
@@ -174,6 +176,98 @@ class CliTests(unittest.TestCase):
             self.assertEqual(count_bookmarks(merged), 4)
             self.assertTrue(html_out.is_file())
             self.assertIn("https://stackoverflow.com", html_out.read_text(encoding="utf-8"))
+
+
+class ProfileSelectionTests(unittest.TestCase):
+    def test_list_profiles_finds_default_and_numbered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ud = Path(tmp)
+            (ud / "Default").mkdir()
+            (ud / "Default" / "Bookmarks").write_text("{}", encoding="utf-8")
+            (ud / "Profile 1").mkdir()
+            (ud / "NotAProfile").mkdir()
+            profiles = list_profiles(ud)
+            dirs = [p["dir"] for p in profiles]
+            self.assertEqual(dirs, ["Default", "Profile 1"])
+            self.assertTrue(profiles[0]["has_bookmarks"])
+            self.assertFalse(profiles[1]["has_bookmarks"])
+
+    def test_resolve_named_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ud = Path(tmp)
+            (ud / "Profile 2").mkdir()
+            self.assertEqual(resolve_named_profile(ud, "Profile 2"), ud / "Profile 2")
+            with self.assertRaises(FileNotFoundError):
+                resolve_named_profile(ud, "Profile 9")
+
+    def test_cli_accepts_comet_profile_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            comet_ud = Path(tmp) / "comet"
+            chrome_ud = Path(tmp) / "chrome"
+            (comet_ud / "Profile 1").mkdir(parents=True)
+            (chrome_ud / "Profile 1").mkdir(parents=True)
+            (comet_ud / "Profile 1" / "Bookmarks").write_text(json.dumps(comet_fixture()), encoding="utf-8")
+            (chrome_ud / "Profile 1" / "Bookmarks").write_text(json.dumps(chrome_fixture()), encoding="utf-8")
+            import comet_to_chrome.cli as cli
+            orig_comet = cli.find_comet_user_data
+            orig_chrome = cli.find_chrome_user_data
+            cli.find_comet_user_data = lambda: comet_ud
+            cli.find_chrome_user_data = lambda: chrome_ud
+            try:
+                rc = main(["--comet-profile", "Profile 1", "--chrome-profile", "Profile 1", "--dry-run"])
+            finally:
+                cli.find_comet_user_data = orig_comet
+                cli.find_chrome_user_data = orig_chrome
+            self.assertEqual(rc, 0)
+
+
+class CloseAllTests(unittest.TestCase):
+    def test_close_browser_apps_uses_graceful_commands(self):
+        calls = []
+
+        class Result:
+            returncode = 0
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(cmd)
+            return Result()
+
+        status = close_browser_apps(runner=fake_runner, wait_seconds=0)
+        self.assertEqual(status, {"comet": "closed", "chrome": "closed"})
+        self.assertEqual(len(calls), 2)
+        joined = " ".join(" ".join(c) for c in calls)
+        self.assertIn("comet", joined.lower())
+        self.assertIn("chrome", joined.lower())
+
+    def test_close_browser_apps_reports_not_running(self):
+        class Result:
+            returncode = 1
+
+        def fake_runner(cmd, **kwargs):
+            return Result()
+
+        status = close_browser_apps(runner=fake_runner, wait_seconds=0)
+        self.assertEqual(status, {"comet": "not-running", "chrome": "not-running"})
+
+    def test_close_all_flag_invokes_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            comet = Path(tmp) / "comet" / "Bookmarks"
+            chrome = Path(tmp) / "chrome" / "Default" / "Bookmarks"
+            comet.parent.mkdir(parents=True)
+            chrome.parent.mkdir(parents=True)
+            comet.write_text(json.dumps(comet_fixture()), encoding="utf-8")
+            chrome.write_text(json.dumps(chrome_fixture()), encoding="utf-8")
+            import comet_to_chrome.cli as cli
+            calls = []
+            orig = cli.close_browser_apps
+            cli.close_browser_apps = lambda: calls.append(1) or {"comet": "closed", "chrome": "closed"}
+            try:
+                rc = main(["--comet-bookmarks", str(comet), "--chrome-bookmarks", str(chrome), "--close-all"])
+            finally:
+                cli.close_browser_apps = orig
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [1])
+            self.assertEqual(count_bookmarks(load_bookmarks(chrome)), 4)
 
 
 if __name__ == "__main__":

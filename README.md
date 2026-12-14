@@ -10,21 +10,23 @@ Chrome account). Pure Python 3.8+, standard library only, no dependencies.
 ## Quick start
 
 ```bash
-# 1. Close Chrome (and Comet) completely.
-# 2. See what would happen:
+# 1. See what would happen:
 python3 migrate.py --dry-run
 
-# 3. Migrate into your new Chrome account's profile:
-python3 migrate.py --chrome-profile "Profile 1"
+# 2. Migrate into your new Chrome account's profile, closing Comet + Chrome for you:
+python3 migrate.py --comet-profile Default --chrome-profile "Profile 1" --close-all
 
-# 4. Start Chrome and sign in — your bookmarks are there.
+# 3. Start Chrome and sign in — your bookmarks are there.
 ```
 
-If Chrome created your new account as a different profile directory, list them first:
+Both browsers support multiple profiles (`Default`, `Profile 1`, ...). List them to pick:
 
 ```bash
 python3 migrate.py --list-profiles
 ```
+
+Then select by name — `--comet-profile` and `--chrome-profile` each accept a profile
+name or a full path.
 
 ## Where the files live
 
@@ -42,15 +44,19 @@ accounts. Paths are auto-detected; override them with flags if needed.
 python3 migrate.py --help
 ```
 
-- `--comet-profile PATH` / `--comet-bookmarks PATH` — explicit Comet profile or Bookmarks file.
+- `--comet-profile NAME_OR_PATH` / `--comet-bookmarks PATH` — Comet profile to migrate from:
+  a profile name (`Default`, `Profile 1`, ...) under the auto-detected Comet User Data,
+  or a path to a profile/User Data dir.
 - `--chrome-user-data PATH` / `--chrome-bookmarks PATH` — explicit Chrome location.
 - `--chrome-profile NAME` — target Chrome profile (default `Default`); use `Profile 1` etc. for a new account.
 - `--target {bookmark_bar,other,synced}` — destination root in Chrome (default `bookmark_bar`).
 - `--dry-run` — report what would be added/skipped without writing anything.
 - `--no-dedupe` — import duplicates instead of skipping URLs already in the target root.
+- `--close-all` — quit Comet and Chrome before writing (graceful quit on macOS/Windows,
+  exact-name `pkill` on Linux), so they cannot overwrite the Bookmarks file on exit.
 - `--export-html PATH` — also export a Netscape HTML file you can import via
   `chrome://bookmarks` → ⋮ → **Import bookmarks** (works while Chrome is running).
-- `--list-profiles` — list detected Chrome profiles and exit.
+- `--list-profiles` — list detected Comet and Chrome profiles and exit.
 
 ## How it works / safety
 
@@ -62,7 +68,7 @@ python3 migrate.py --help
 - The existing Chrome `Bookmarks` file is backed up to `Bookmarks.bak-<timestamp>` before
   writing.
 - **Close Chrome before running** (without `--export-html`): Chrome rewrites its Bookmarks file
-  on exit and would overwrite the migration.
+  on exit and would overwrite the migration. Pass `--close-all` to quit Comet and Chrome for you.
 
 ## Development
 
